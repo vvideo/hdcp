@@ -1,9 +1,17 @@
 // https://w3c.github.io/encrypted-media/#dom-mediakeys-getstatusforpolicy
 
-export interface CheckHdcpVersion {
-    version: string;
-    status: MediaKeyStatus;
+export interface CheckHdcpOptions {
+    keySystem: string;
+    configurations?: MediaKeySystemConfiguration[];
 }
+
+export interface CheckHdcpVersionOptions extends CheckHdcpOptions {
+    version: string;
+}
+
+export type HdcpVersionResult =
+    | { version: string; status: MediaKeyStatus; error?: never }
+    | { version: string; status?: never; error: unknown };
 
 export const hdcpVersions = [
     '1.0',
@@ -17,7 +25,7 @@ export const hdcpVersions = [
     '2.3', // 8K
 ];
 
-const defaultConfig = [{
+const defaultConfigurations = [{
     videoCapabilities: [{
         contentType: 'video/mp4; codecs="avc1.42E01E"',
     }],
@@ -26,29 +34,37 @@ const defaultConfig = [{
 export const HDCP_MIN_VERSION_WITH_4K = '2.2';
 export const HDCP_MIN_VERSION_WITH_8K = '2.3';
 
-export function canDetectHdcpVersion() {
+export function canDetectHdcpVersion(): boolean {
     return Boolean(
+        typeof window !== 'undefined' &&
+        window.navigator &&
+        typeof window.navigator.requestMediaKeySystemAccess === 'function' &&
         window.MediaKeys &&
+        window.MediaKeys.prototype &&
         typeof window.MediaKeys.prototype.getStatusForPolicy === 'function'
     );
 }
 
-export function isUsableStatus(status: MediaKeyStatus) {
+export function isUsableStatus(status: MediaKeyStatus | undefined) {
     return status === 'usable';
 }
 
-export function getMaxHdcpVersion(versions: CheckHdcpVersion[]): string {
-    for (let i = versions.length - 1; i >= 0; i--) {
-        const item = versions[i];
-        if (isUsableStatus(item.status)) {
-            return item.version;
-        }
-    }
+export function getMaxHdcpVersion(versions: HdcpVersionResult[]): string {
+    let maxVersion = '';
+    let maxValue = 0;
 
-    return '';
+    versions.forEach(({ version, status }) => {
+        const value = parseFloat(version);
+        if (isUsableStatus(status) && value > maxValue) {
+            maxVersion = version;
+            maxValue = value;
+        }
+    });
+
+    return maxVersion;
 }
 
-export function is4KHdcpSupported(version: string | CheckHdcpVersion[]): boolean {
+export function is4KHdcpSupported(version: string | HdcpVersionResult[]): boolean {
     const maxVersion = Array.isArray(version) ? getMaxHdcpVersion(version) : version;
 
     return maxVersion ?
@@ -56,7 +72,7 @@ export function is4KHdcpSupported(version: string | CheckHdcpVersion[]): boolean
         false;
 }
 
-export function is8KHdcpSupported(version: string | CheckHdcpVersion[]): boolean {
+export function is8KHdcpSupported(version: string | HdcpVersionResult[]): boolean {
     const maxVersion = Array.isArray(version) ? getMaxHdcpVersion(version) : version;
 
     return maxVersion ?
@@ -64,38 +80,46 @@ export function is8KHdcpSupported(version: string | CheckHdcpVersion[]): boolean
         false;
 }
 
-export function checkHdcpVersion(keySystem: string, version: string): Promise<MediaKeyStatus> {
+function createMediaKeys({
+    keySystem,
+    configurations = defaultConfigurations,
+}: CheckHdcpOptions): Promise<MediaKeys> {
     if (!canDetectHdcpVersion()) {
-        const error = new Error('MediaKeys.prototype.getStatusForPolicy is not supported');
+        const error = new Error('HDCP version detection is not supported');
         error.name = 'NotSupportedError';
         return Promise.reject(error);
     }
 
-    return navigator.requestMediaKeySystemAccess(keySystem, defaultConfig)
-        .then(mediaKeySystemAccess => mediaKeySystemAccess.createMediaKeys())
+    return window.navigator.requestMediaKeySystemAccess(keySystem, configurations)
+        .then(access => access.createMediaKeys());
+}
+
+export function checkHdcpVersion(options: CheckHdcpVersionOptions): Promise<MediaKeyStatus> {
+    const { version } = options;
+    if (typeof version !== 'string' || !version.trim()) {
+        return Promise.reject(new TypeError('HDCP version must be a non-empty string'));
+    }
+
+    return createMediaKeys(options)
         .then(mediaKeys => mediaKeys.getStatusForPolicy({ minHdcpVersion: version }));
 }
 
-export function checkAllHdcpVersions(keySystem: string): Promise<CheckHdcpVersion[]> {
-    if (!canDetectHdcpVersion()) {
-        const error = new Error('MediaKeys.prototype.getStatusForPolicy is not supported');
-        error.name = 'NotSupportedError';
-        return Promise.reject(error);
-    }
-
-    return navigator.requestMediaKeySystemAccess(keySystem, defaultConfig)
-        .then(mediaKeySystemAccess => mediaKeySystemAccess.createMediaKeys())
+export function checkAllHdcpVersions(options: CheckHdcpOptions): Promise<HdcpVersionResult[]> {
+    return createMediaKeys(options)
         .then(mediaKeys => {
-            const promises: Promise<CheckHdcpVersion>[] = [];
-            hdcpVersions.forEach(minHdcpVersion => {
-                promises.push(
-                    mediaKeys.getStatusForPolicy({ minHdcpVersion }).then(status => ({
-                        version: minHdcpVersion,
-                        status,
-                    }))
-                );
-            });
+            const promises: Promise<HdcpVersionResult>[] = hdcpVersions.map(version => Promise.resolve()
+                .then(() => mediaKeys.getStatusForPolicy({ minHdcpVersion: version }))
+                .then(status => ({ version, status }))
+                .catch(error => ({ version, error }))
+            );
 
             return Promise.all(promises);
+        })
+        .then(results => {
+            if (results.length && results.every(result => 'error' in result)) {
+                return Promise.reject(results[0].error);
+            }
+
+            return results;
         });
 }
