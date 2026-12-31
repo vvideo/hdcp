@@ -111,7 +111,8 @@
         function prepareResult(data) {
             const html = [];
             data.forEach((item) => {
-                let line = 'HDCP ' + item.version + ': ' + item.status;
+                const status = 'error' in item ? '⚠️ Check failed' : item.status;
+                let line = 'HDCP ' + item.version + ': ' + status;
                 if (item.status === 'usable') {
                     line = '<b>' + line + ' ✅</b>';
                 }
@@ -148,7 +149,7 @@
                     elem: document.querySelector('#playready-result')
                 },
             ].forEach(item => {
-                checkAllHdcpVersions(item.keySystem)
+                checkAllHdcpVersions({ keySystem: item.keySystem })
                     .then(result => {
                         item.elem.innerHTML = prepareResult(result);
                         console.log(result);
